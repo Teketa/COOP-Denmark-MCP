@@ -1,0 +1,15 @@
+services:
+  coop-mcp:
+    container_name: coop-mcp
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - /mnt/user/appdata/coop-mcp:/data
+    environment:
+      MCP_ACCESS_TOKEN: ${MCP_ACCESS_TOKEN:?Set MCP_ACCESS_TOKEN}
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-https://coop.example.com}
+      COOP_PREFERRED_CHAINS: ${COOP_PREFERRED_CHAINS:-SuperBrugsen,365discount}
+      COOP_TOKEN_FILE: /data/tokens.json
+      MCP_STATE_FILE: /data/oauth-state.json
