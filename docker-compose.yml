@@ -1,7 +1,8 @@
 services:
   coop-mcp:
     container_name: coop-mcp
-    build: .
+    image: ghcr.io/teketa/coop-denmark-mcp:latest
+    # build: .  # Uncomment to build locally instead of pulling from GHCR
     restart: unless-stopped
     ports:
       - "3000:3000"

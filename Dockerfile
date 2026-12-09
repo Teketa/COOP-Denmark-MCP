@@ -7,6 +7,8 @@ RUN npm run build && npm prune --omit=dev
 
 FROM node:22-alpine
 WORKDIR /app
+LABEL org.opencontainers.image.source="https://github.com/Teketa/COOP-Denmark-MCP" \
+      org.opencontainers.image.description="MCP server for COOP Denmark discounts"
 ENV NODE_ENV=production \
     PORT=3000 \
     HOST=0.0.0.0 \

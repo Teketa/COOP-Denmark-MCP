@@ -1,0 +1,25 @@
+# Dependencies & build output
+node_modules/
+dist/
+dist-test/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Runtime COOP / OAuth token state
+tokens.json
+pending-login.json
+oauth-state.json
+data/
+
+# Shipped binaries & browser captures
+*.apk
+*.har
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,11 @@
+node_modules
+dist
+dist-test
+*.apk
+*.har
+.git
+.github
+.env
+.env.*
+!.env.example
+*.log

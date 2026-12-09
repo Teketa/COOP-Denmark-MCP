@@ -3,7 +3,8 @@
 ![Node.js >= 20](https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)
 ![MCP](https://img.shields.io/badge/MCP-stdio%20%26%20Streamable%20HTTP-6E56CF)
-![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-GHCR%20amd64%2Farm64-2496ED?logo=docker&logoColor=white)
+[![Build & Publish Docker Image](https://github.com/Teketa/COOP-Denmark-MCP/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/Teketa/COOP-Denmark-MCP/actions/workflows/docker-publish.yml)
 
 An unofficial [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for **COOP Denmark** (`SuperBrugsen`, `365 discount`, `Kvickly`, `Brugsen`, etc.) built for **Claude Desktop**, **Claude Code**, and **Claude Mobile** (via self-hosted Docker + Cloudflare Tunnel).
 
@@ -85,8 +86,8 @@ Requires **Node.js >= 20**.
 ### 1. Clone, Install, Build & Test
 
 ```bash
-git clone <your-repo-url> CoopMCP
-cd CoopMCP
+git clone https://github.com/Teketa/COOP-Denmark-MCP.git
+cd COOP-Denmark-MCP
 npm install
 npm run build
 npm test
@@ -110,7 +111,7 @@ Follow the [Interactive COOP + MitID Login](#interactive-coop--mitid-login) guid
   "mcpServers": {
     "coop": {
       "command": "node",
-      "args": ["/path/to/CoopMCP/dist/index.js"],
+      "args": ["/path/to/COOP-Denmark-MCP/dist/index.js"],
       "env": {
         "COOP_PREFERRED_CHAINS": "SuperBrugsen,365discount"
       }
@@ -129,7 +130,7 @@ Follow the [Interactive COOP + MitID Login](#interactive-coop--mitid-login) guid
   "mcpServers": {
     "coop": {
       "command": "node",
-      "args": ["/path/to/CoopMCP/dist/index.js"],
+      "args": ["/path/to/COOP-Denmark-MCP/dist/index.js"],
       "env": {
         "COOP_PREFERRED_CHAINS": "SuperBrugsen,365discount"
       }
@@ -189,9 +190,18 @@ You can also ask Claude to run `coop_login_start`, follow the same steps in your
 
 ## Self-Hosting for Claude Mobile (Docker / Unraid + Cloudflare Tunnel)
 
-Claude Mobile (iOS/Android) connects to remote MCP servers added as **Custom Connectors** on your `claude.ai` account. Because the server is exposed over HTTPS via Cloudflare Tunnel, HTTP mode enforces authentication using `MCP_ACCESS_TOKEN` (minimum 16 characters).
+Claude Mobile (iOS/Android) connects to remote MCP servers added as **Custom Connectors** on your `claude.ai` account. Multi-arch Docker images (`linux/amd64` and `linux/arm64`) are built automatically by [GitHub Actions](.github/workflows/docker-publish.yml) on every push to `main` (and `v*.*.*` tags) and published to GitHub Container Registry:
+
+```text
+ghcr.io/teketa/coop-denmark-mcp:latest
+```
+
+> [!NOTE]
+> After your first GitHub Actions run pushes the image, open your repository's **Packages → coop-denmark-mcp → Package settings → Change visibility** on GitHub and set it to **Public** so Unraid/Docker can pull it without authentication (or run `docker login ghcr.io` on the host if you prefer keeping the package private).
 
 ### 1. Generate a Secret Access Token
+
+Because the server is exposed over HTTPS via Cloudflare Tunnel, HTTP mode enforces authentication using `MCP_ACCESS_TOKEN` (minimum 16 characters):
 
 ```bash
 openssl rand -hex 32
@@ -199,23 +209,21 @@ openssl rand -hex 32
 
 Keep this token secret — you will put it in `.env` and enter it once when authorizing Claude.
 
-### 2. Prepare Persistent Storage & Environment
+### 2. Prepare Storage, Compose & Environment
 
-The container runs as the non-root `node` user (`UID:GID 1000:1000`). On Unraid/Linux:
+The container runs as the non-root `node` user (`UID:GID 1000:1000`). On Unraid/Linux, you don't need to clone the full repository — just download [`docker-compose.yml`](docker-compose.yml) and [`.env.example`](.env.example):
 
 ```bash
 mkdir -p /mnt/user/appdata/coop-mcp
 chown -R 1000:1000 /mnt/user/appdata/coop-mcp
+cd /mnt/user/appdata/coop-mcp
+
+curl -fsSL -O https://raw.githubusercontent.com/Teketa/COOP-Denmark-MCP/main/docker-compose.yml
+curl -fsSL -o .env https://raw.githubusercontent.com/Teketa/COOP-Denmark-MCP/main/.env.example
 ```
 
 > [!TIP]
 > If you prefer Unraid's `nobody:users` ownership (`99:100`), add `user: "99:100"` to `docker-compose.yml` and `chown -R 99:100 /mnt/user/appdata/coop-mcp`.
-
-Create `.env` from `.env.example`:
-
-```bash
-cp .env.example .env
-```
 
 Edit `.env`:
 
@@ -225,12 +233,17 @@ MCP_PUBLIC_URL=https://coop.example.com
 COOP_PREFERRED_CHAINS=SuperBrugsen,365discount
 ```
 
-*(Also update `MCP_PUBLIC_URL` default or `.env` to match your own domain before deploying.)*
-
-### 3. Build & Start the Container
+### 3. Pull & Start the Container
 
 ```bash
-docker compose up -d --build
+docker compose pull
+docker compose up -d
+```
+
+To update later when a new image is published on GitHub:
+
+```bash
+docker compose pull && docker compose up -d
 ```
 
 Verify the local health endpoint:
@@ -239,6 +252,14 @@ Verify the local health endpoint:
 curl http://127.0.0.1:3000/health
 # {"status":"ok","service":"coop-mcp"}
 ```
+
+<details>
+<summary><strong>Alternative: Unraid Docker UI (Add Container) or Building Locally</strong></summary>
+
+- **Unraid Docker UI**: Create a new container with Repository `ghcr.io/teketa/coop-denmark-mcp:latest`, port mapping `3000 -> 3000`, path `/mnt/user/appdata/coop-mcp -> /data`, and variables `MCP_ACCESS_TOKEN`, `MCP_PUBLIC_URL`, and `COOP_PREFERRED_CHAINS`.
+- **Build locally from source**: Clone the repo, uncomment `build: .` in `docker-compose.yml`, and run `docker compose up -d --build`.
+
+</details>
 
 ### 4. Configure Cloudflare Tunnel
 
@@ -404,7 +425,9 @@ Change `MCP_ACCESS_TOKEN` in `.env` to a new random secret (`openssl rand -hex 3
 ## Project Structure & Development
 
 ```text
-CoopMCP/
+COOP-Denmark-MCP/
+├── .github/workflows/
+│   └── docker-publish.yml  # CI test + multi-arch GHCR Docker publish
 ├── src/
 │   ├── auth.ts          # COOP OAuth2 + PKCE, MitID app-link unwrapping, TokenStore
 │   ├── cli.ts           # CLI entrypoint (login TUI, status card/--json, chains)
