@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  AuthRequiredError,
   computeCodeChallenge,
   CoopAuthManager,
   parseAuthorizationCallback,
@@ -230,6 +231,102 @@ test("CoopAuthManager full PKCE login flow, secure 0600 storage, and token refre
   // Preserves original refresh token when server omits rotation
   const stored = await tokenStore.load();
   assert.equal(stored?.refreshToken, "refresh-token-1");
+
+  await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
+test("CoopAuthManager refreshIfNeeded skips fresh tokens, proactively rotates near-expiry tokens, and maps invalid_grant to AuthRequiredError", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "coop-mcp-keepalive-"));
+  const tokenFile = path.join(tmpDir, "tokens.json");
+  const tokenStore = new TokenStore(tokenFile);
+
+  let mode: "ok" | "invalid_grant" = "ok";
+  let refreshCalls = 0;
+
+  const mockFetch = async (input: string | URL | Request): Promise<Response> => {
+    const url = String(input);
+    if (url.endsWith("appconfig/v1/AppConfiguration")) {
+      return new Response(JSON.stringify({ data: SAMPLE_APP_CONFIG }), {
+        status: 200,
+      });
+    }
+    if (url === SAMPLE_APP_CONFIG.oidc.configuration.tokenEndpoint) {
+      refreshCalls++;
+      if (mode === "invalid_grant") {
+        return new Response(
+          JSON.stringify({
+            error: "invalid_grant",
+            error_description: "The refresh token is malformed or not valid.",
+          }),
+          { status: 400 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          access_token: "rotated-access-token",
+          refresh_token: "rotated-refresh-token",
+          expires_in: 7 * 24 * 3600,
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  const configManager = new AppConfigManager({ fetchImpl: mockFetch });
+  const authManager = new CoopAuthManager({
+    configManager,
+    tokenStore,
+    fetchImpl: mockFetch,
+  });
+
+  // 1. No tokens yet
+  const emptyRes = await authManager.refreshIfNeeded();
+  assert.equal(emptyRes.refreshed, false);
+  assert.equal(emptyRes.reason, "no_refresh_token");
+  assert.equal(refreshCalls, 0);
+
+  // 2. Token expires in 5 days (> 24h window) -> not due
+  await tokenStore.save({
+    accessToken: "fresh-access",
+    refreshToken: "initial-refresh",
+    expiresAt: Date.now() + 5 * 24 * 3600_000,
+    clientId: "coop-android-client",
+    scopes: ["offline_access"],
+    audiences: [],
+    updatedAt: Date.now(),
+  });
+  const notDueRes = await authManager.refreshIfNeeded();
+  assert.equal(notDueRes.refreshed, false);
+  assert.equal(notDueRes.reason, "not_due");
+  assert.equal(refreshCalls, 0);
+
+  // 3. Token expires in 12 hours (< 24h window) -> proactively refreshes & rotates refresh token
+  await tokenStore.save({
+    accessToken: "expiring-soon",
+    refreshToken: "initial-refresh",
+    expiresAt: Date.now() + 12 * 3600_000,
+    clientId: "coop-android-client",
+    scopes: ["offline_access"],
+    audiences: [],
+    updatedAt: Date.now(),
+  });
+  const rotatedRes = await authManager.refreshIfNeeded();
+  assert.equal(rotatedRes.refreshed, true);
+  assert.equal(rotatedRes.reason, "refreshed");
+  assert.equal(refreshCalls, 1);
+
+  const savedAfterRotate = await tokenStore.load();
+  assert.equal(savedAfterRotate?.accessToken, "rotated-access-token");
+  assert.equal(savedAfterRotate?.refreshToken, "rotated-refresh-token");
+
+  // 4. invalid_grant maps cleanly to AuthRequiredError
+  mode = "invalid_grant";
+  await assert.rejects(
+    () => authManager.refreshAccessToken(),
+    (err: unknown) =>
+      err instanceof AuthRequiredError && /invalid_grant/i.test(err.message)
+  );
 
   await fs.rm(tmpDir, { recursive: true, force: true });
 });

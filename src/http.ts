@@ -9,7 +9,13 @@ import {
 } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { CoopAuthManager, TokenStore } from "./auth.js";
+import {
+  AuthRequiredError,
+  CoopAuthManager,
+  DEFAULT_PROACTIVE_RENEW_BEFORE_MS,
+  TokenStore,
+  type RefreshIfNeededResult,
+} from "./auth.js";
 import { AppConfigManager, loadRuntimeSettings } from "./config.js";
 import { CoopApiClient } from "./coop-client.js";
 import { CoopOAuthProvider } from "./http-auth.js";
@@ -26,9 +32,81 @@ export interface HttpMcpAppOptions {
 
 export interface HttpMcpAppResult {
   app: Express;
+  authManager: CoopAuthManager;
   oauthProvider: CoopOAuthProvider;
   publicUrl: URL;
   mcpResourceUrl: URL;
+}
+
+export interface TokenKeepAliveOptions {
+  intervalMs?: number;
+  renewBeforeMs?: number;
+  initialDelayMs?: number;
+  log?: (message: string) => void;
+}
+
+export interface TokenKeepAliveHandle {
+  stop(): void;
+  checkOnce(): Promise<RefreshIfNeededResult | null>;
+}
+
+const DEFAULT_KEEPALIVE_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const DEFAULT_KEEPALIVE_INITIAL_DELAY_MS = 30 * 1000; // 30 seconds
+
+export function startTokenKeepAlive(
+  authManager: Pick<CoopAuthManager, "refreshIfNeeded">,
+  options?: TokenKeepAliveOptions
+): TokenKeepAliveHandle {
+  const intervalMs = options?.intervalMs ?? DEFAULT_KEEPALIVE_INTERVAL_MS;
+  const renewBeforeMs =
+    options?.renewBeforeMs ?? DEFAULT_PROACTIVE_RENEW_BEFORE_MS;
+  const initialDelayMs =
+    options?.initialDelayMs ?? DEFAULT_KEEPALIVE_INITIAL_DELAY_MS;
+  const log = options?.log ?? ((msg: string) => console.error(msg));
+
+  let stopped = false;
+
+  const checkOnce = async (): Promise<RefreshIfNeededResult | null> => {
+    if (stopped) return null;
+    try {
+      const result = await authManager.refreshIfNeeded({ renewBeforeMs });
+      if (result.refreshed) {
+        log(
+          `[coop-mcp] Proactively refreshed COOP access token (new expiresAt: ${result.status.expiresAt ?? "unknown"})`
+        );
+      }
+      return result;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (err instanceof AuthRequiredError) {
+        log(`[coop-mcp] Background COOP token refresh requires re-login: ${message}`);
+      } else {
+        log(
+          `[coop-mcp] Background COOP token refresh failed (will retry): ${message}`
+        );
+      }
+      return null;
+    }
+  };
+
+  const initialTimer = setTimeout(() => {
+    void checkOnce();
+  }, initialDelayMs);
+  initialTimer.unref();
+
+  const recurringTimer = setInterval(() => {
+    void checkOnce();
+  }, intervalMs);
+  recurringTimer.unref();
+
+  return {
+    stop() {
+      stopped = true;
+      clearTimeout(initialTimer);
+      clearInterval(recurringTimer);
+    },
+    checkOnce,
+  };
 }
 
 function methodNotAllowed(_req: Request, res: Response): void {
@@ -196,6 +274,7 @@ export function createHttpMcpApp(
 
   return {
     app,
+    authManager,
     oauthProvider,
     publicUrl,
     mcpResourceUrl,
@@ -214,7 +293,7 @@ async function startServer(): Promise<void> {
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const { app, mcpResourceUrl } = createHttpMcpApp({
+  const { app, authManager, mcpResourceUrl } = createHttpMcpApp({
     accessToken,
     publicUrl,
     host,
@@ -228,8 +307,14 @@ async function startServer(): Promise<void> {
     );
   });
 
+  const keepAlive =
+    process.env.COOP_KEEPALIVE_DISABLED?.trim().toLowerCase() === "true"
+      ? null
+      : startTokenKeepAlive(authManager);
+
   const shutdown = (signal: string) => {
     console.error(`Received ${signal}, shutting down coop-mcp HTTP server...`);
+    keepAlive?.stop();
     server.close(() => {
       process.exit(0);
     });

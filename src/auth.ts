@@ -298,8 +298,15 @@ export interface AuthStatusResult {
   hasPendingLogin: boolean;
 }
 
+export interface RefreshIfNeededResult {
+  refreshed: boolean;
+  reason: "refreshed" | "not_due" | "no_refresh_token";
+  status: AuthStatusResult;
+}
+
 const PENDING_LOGIN_MAX_AGE_MS = 15 * 60 * 1000;
 const EXPIRY_SKEW_MS = 60 * 1000;
+export const DEFAULT_PROACTIVE_RENEW_BEFORE_MS = 24 * 60 * 60 * 1000;
 
 export class CoopAuthManager {
   private readonly configManager: AppConfigManager;
@@ -509,10 +516,21 @@ export class CoopAuthManager {
       client_id: clientId,
     });
 
-    const tokenRes = await this.postTokenForm(
-      oidc.configuration.tokenEndpoint,
-      form
-    );
+    let tokenRes: AuthTokenResponse;
+    try {
+      tokenRes = await this.postTokenForm(
+        oidc.configuration.tokenEndpoint,
+        form
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes("invalid_grant")) {
+        throw new AuthRequiredError(
+          `COOP refresh token is invalid, expired, or revoked (invalid_grant). Run 'node dist/cli.js login' (or coop_login_start + coop_login_complete) to sign in again. (${msg})`
+        );
+      }
+      throw err;
+    }
     const now = Date.now();
     const updated: StoredTokenData = {
       accessToken: tokenRes.access_token,
@@ -529,6 +547,40 @@ export class CoopAuthManager {
     };
     await this.tokenStore.save(updated);
     return updated;
+  }
+
+  async refreshIfNeeded(options?: {
+    renewBeforeMs?: number;
+  }): Promise<RefreshIfNeededResult> {
+    const stored = await this.tokenStore.load();
+    if (!stored?.refreshToken) {
+      return {
+        refreshed: false,
+        reason: "no_refresh_token",
+        status: await this.getStatus(),
+      };
+    }
+
+    const renewBeforeMs =
+      options?.renewBeforeMs ?? DEFAULT_PROACTIVE_RENEW_BEFORE_MS;
+    if (
+      stored.accessToken &&
+      typeof stored.expiresAt === "number" &&
+      Date.now() + renewBeforeMs < stored.expiresAt
+    ) {
+      return {
+        refreshed: false,
+        reason: "not_due",
+        status: await this.getStatus(),
+      };
+    }
+
+    await this.refreshAccessToken();
+    return {
+      refreshed: true,
+      reason: "refreshed",
+      status: await this.getStatus(),
+    };
   }
 
   async getValidAccessToken(forceRefresh = false): Promise<string> {

@@ -21,6 +21,7 @@
     "start:http": "node dist/http.js",
     "login": "node dist/cli.js login",
     "status": "node dist/cli.js status",
+    "refresh": "node dist/cli.js refresh",
     "chains": "node dist/cli.js chains",
     "test": "tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js"
   },

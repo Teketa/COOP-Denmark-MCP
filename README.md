@@ -172,11 +172,12 @@ The built-in TUI (`npm run login` locally, or `docker exec -it coop-mcp node dis
 
 **TUI Shortcuts:** type `r` (or `restart`) anytime to generate a fresh PKCE session, or `q` (or `quit` / `Ctrl+C`) to cancel without modifying existing tokens.
 
-Check login status anytime:
+Check login status or test a manual token refresh anytime:
 
 ```bash
 npm run status          # formatted status card in TTY, JSON when piped
 node dist/cli.js status --json
+npm run refresh         # manually refresh & rotate the COOP token now
 ```
 
 <details>
@@ -319,7 +320,7 @@ Tokens are saved to `/data/tokens.json` on the mounted volume (`/mnt/user/appdat
 
 Yes — both sides auto-refresh and persist to `/data` (or `~/.config/coop-mcp`):
 
-- **COOP account session (`tokens.json`)**: Access tokens typically last **7 days** and refresh automatically using the `offline_access` refresh token when nearing expiry or on `401 Unauthorized`. You only need to re-run `login` if COOP revokes or expires the long-lived refresh token.
+- **COOP account session (`tokens.json`)**: Access tokens typically last **7 days** and refresh automatically using the `offline_access` refresh token. In HTTP/Docker mode, a built-in background keep-alive checks every **6 hours** and proactively refreshes the token when it is within **24 hours** of expiring (keeping sliding refresh tokens alive even when you don't talk to Claude for weeks; disable with `COOP_KEEPALIVE_DISABLED=true`). You only need to re-run `login` if COOP revokes the session. You can also test a manual refresh anytime with `docker exec coop-mcp node dist/cli.js refresh`.
 - **Claude Mobile ↔ MCP connection (`oauth-state.json`)**: OAuth 2.1 issues **24-hour** access tokens paired with **90-day** refresh tokens stored on disk.
 
 ### Security Model
@@ -454,6 +455,7 @@ COOP-Denmark-MCP/
 | `npm test` | `tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js` | Compile and run all unit & integration tests |
 | `npm run login` | `node dist/cli.js login` | Launch the interactive 4-step COOP login TUI |
 | `npm run status` | `node dist/cli.js status` | Show COOP session status card (or JSON when piped) |
+| `npm run refresh` | `node dist/cli.js refresh` | Manually refresh and rotate the saved COOP token |
 | `npm run chains` | `node dist/cli.js chains` | Fetch and print live COOP chain metadata |
 | `npm start` | `node dist/index.js` | Start MCP server over `stdio` |
 | `npm run start:http` | `node dist/http.js` | Start remote Streamable HTTP MCP server |

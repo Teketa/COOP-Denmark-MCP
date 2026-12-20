@@ -46,6 +46,36 @@ async function runCli(): Promise<void> {
     return;
   }
 
+  if (cmd === "refresh") {
+    await authManager.refreshAccessToken();
+    const status = await authManager.getStatus();
+    if (!wantJson && output.isTTY) {
+      const color = Boolean(output.isTTY) && !process.env.NO_COLOR;
+      const width = Math.min(Math.max(output.columns || 78, 60), 84);
+      const okMsg = color
+        ? "\x1b[1;32m✔ COOP access token refreshed successfully!\x1b[0m"
+        : "✔ COOP access token refreshed successfully!";
+      console.log(`\n${okMsg}\n`);
+      console.log(
+        renderStatusCard(status, settings.preferredChains, width, color)
+      );
+      console.log("");
+    } else {
+      console.log(
+        JSON.stringify(
+          {
+            refreshed: true,
+            ...status,
+            preferredChains: settings.preferredChains,
+          },
+          null,
+          2
+        )
+      );
+    }
+    return;
+  }
+
   if (cmd === "chains") {
     const chains = await apiClient.getChains();
     console.log(
@@ -63,7 +93,7 @@ async function runCli(): Promise<void> {
   }
 
   console.error(
-    `Unknown command '${cmd}'. Usage: login | status [--json] | chains`
+    `Unknown command '${cmd}'. Usage: login | status [--json] | refresh [--json] | chains`
   );
   process.exit(1);
 }

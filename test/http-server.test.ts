@@ -4,9 +4,13 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { computeCodeChallenge, TokenStore } from "../src/auth.js";
+import {
+  AuthRequiredError,
+  computeCodeChallenge,
+  TokenStore,
+} from "../src/auth.js";
 import { AppConfigManager } from "../src/config.js";
-import { createHttpMcpApp } from "../src/http.js";
+import { createHttpMcpApp, startTokenKeepAlive } from "../src/http.js";
 import { CoopOAuthProvider } from "../src/http-auth.js";
 
 const SECRET_TOKEN = "super-secret-unraid-mcp-token-2026";
@@ -386,4 +390,62 @@ test("HTTP MCP server supports health, static Bearer auth, and full OAuth 2.1 + 
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("startTokenKeepAlive refreshes proactively, logs errors without throwing, and stops cleanly", async () => {
+  const logs: string[] = [];
+  let behavior: "refreshed" | "auth_error" | "network_error" = "refreshed";
+
+  const fakeAuth = {
+    async refreshIfNeeded() {
+      if (behavior === "auth_error") {
+        throw new AuthRequiredError("invalid_grant");
+      }
+      if (behavior === "network_error") {
+        throw new Error("ECONNRESET");
+      }
+      return {
+        refreshed: true,
+        reason: "refreshed" as const,
+        status: {
+          authenticated: true,
+          expiresAt: "2026-12-27T12:00:00.000Z",
+          isExpired: false,
+          hasRefreshToken: true,
+          tokenFile: "/data/tokens.json",
+          scopes: ["offline_access"],
+          audiences: [],
+          hasPendingLogin: false,
+        },
+      };
+    },
+  };
+
+  const keepAlive = startTokenKeepAlive(fakeAuth, {
+    initialDelayMs: 60_000,
+    intervalMs: 60_000,
+    log: (msg) => logs.push(msg),
+  });
+
+  try {
+    const ok = await keepAlive.checkOnce();
+    assert.equal(ok?.refreshed, true);
+    assert.match(logs[0], /Proactively refreshed COOP access token/);
+
+    behavior = "auth_error";
+    const authFail = await keepAlive.checkOnce();
+    assert.equal(authFail, null);
+    assert.match(logs[1], /requires re-login/);
+
+    behavior = "network_error";
+    const netFail = await keepAlive.checkOnce();
+    assert.equal(netFail, null);
+    assert.match(logs[2], /will retry/);
+  } finally {
+    keepAlive.stop();
+  }
+
+  // Stopped handle becomes a no-op
+  const afterStop = await keepAlive.checkOnce();
+  assert.equal(afterStop, null);
 });
